@@ -1,5 +1,7 @@
 # Cozy Cocoa Café: course setup
 
+![alt text](cozy_cocoa_cafe_ai_agent.jpeg)
+
 ## What you'll set up
 
 - **The course code** on your laptop
@@ -11,7 +13,7 @@
 - **A short check script** that confirms everything works
 - **A 1-minute pre-course survey**
 
-**Time:** about 30 minutes - Let me know in Telegram chat if it took more time for you.
+**Time:** about 30-40 minutes - Let me know in Telegram chat if it took more time for you.
 
 **Cost:** $5-10 of OpenAI credits (start with $5, add $5 more later in the course if needed). LangSmith and Tavily are free.
 
@@ -34,6 +36,9 @@ git clone https://github.com/elenaperfilyeva/cozy-cocoa-cafe.git
 ```
 
 This creates a folder named `cozy-cocoa-cafe`. In VS Code, use **File → Open Folder** to open that folder, then **Terminal → New Terminal**.
+
+Trust the project in VSCode
+![alt text](image.png)
 
 ## Step 2: Install uv
 

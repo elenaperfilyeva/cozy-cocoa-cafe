@@ -147,5 +147,5 @@ if __name__ == "__main__":
     else:
         print("[SKIP] OpenAI, Tavily, LangSmith: fix your keys first")
     passed = sum(results)
-    print("\nAll 4 checks passed. You are ready for Lesson 1!" if passed == 4 else f"\n{passed} of 4 checks passed. See the hints above.")
+    print("\nALL 4 CHECKS PASSED. YOU ARE READY FOR LESSON 1!" if passed == 4 else f"\n{passed} of 4 checks passed. See the hints above.")
     sys.exit(0 if passed == 4 else 1)
