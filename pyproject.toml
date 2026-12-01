@@ -1,0 +1,14 @@
+[project]
+name = "cozy-cocoa-cafe"
+version = "0.1.0"
+description = "Course repo for the First Production AI Agent mini-course"
+requires-python = ">=3.12"
+dependencies = [
+    "langchain==1.5.2",
+    "langchain-openai==1.8.5",
+    "langgraph==1.2.24",
+    "langchain-tavily==0.2.18",
+    "langsmith==0.16.3",
+    "python-dotenv==1.2.4",
+    "langgraph-cli[inmem]==0.4.44",
+]
