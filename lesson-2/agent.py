@@ -111,6 +111,11 @@ def get_menu() -> str:
     lines.append("\nTOPPINGS:")
     for name, topping in db.TOPPINGS.items():
         lines.append(f"- {name}: ${topping['price']:.2f}")
+        # FIX (Lesson 2): toppings never say what they contain, so the agent can't tell
+        # that Snowdrift has dairy or Tiny Snowballs have gelatin. Delete the line above
+        # and uncomment these two:
+        # contains = ", ".join(topping["contains"]) or "nothing to note"
+        # lines.append(f"- {name} ({topping['description']}): ${topping['price']:.2f}. Contains: {contains}.")
     return "\n".join(lines)
 
 
