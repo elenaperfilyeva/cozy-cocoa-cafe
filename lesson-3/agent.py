@@ -5,7 +5,8 @@ Read this file from top to bottom. It builds the agent step by step:
   STEP 2: add instructions (personality and rules)
   STEP 3: add a tool
   STEP 4: add a skill
-  THE AGENT: all the tools and skills together
+  MIDDLEWARE: guardrails that run in code, around the model and the tools
+  THE AGENT: all the tools, skills and middleware together
   CHAT: talk to the agent in the terminal
 
 Run the chat:   uv run python agent.py
@@ -23,10 +24,12 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, PIIMiddleware
 from langchain.chat_models import init_chat_model
 from langchain.tools import tool
 from langchain_tavily import TavilySearch
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 import database as db
 
@@ -91,10 +94,10 @@ SYSTEM_PROMPT = PERSONALITY + RULES
 
 
 def _cafe_now() -> datetime:
-    """The café's local time, or CAFE_FAKE_NOW if it's set (for example "2026-12-10 21:00")."""
+    """The café's local time, or CAFE_FAKE_NOW if it's set (for example "2026-12-10 9:00 pm")."""
     fake_now = os.getenv("CAFE_FAKE_NOW")
     if fake_now:
-        return datetime.strptime(fake_now, "%Y-%m-%d %H:%M").replace(tzinfo=CAFE_TZ)
+        return datetime.strptime(fake_now, "%Y-%m-%d %I:%M %p").replace(tzinfo=CAFE_TZ)
     return datetime.now(CAFE_TZ)
 
 
@@ -255,12 +258,95 @@ def load_skill(skill_name: str) -> str:
 #     raise SystemExit
 
 
+# ===== MIDDLEWARE =====
+# Middleware is code that runs at fixed points of the agent loop: before the model,
+# after the model, around each tool call. A rule in the prompt is a wish the model can
+# ignore. Middleware is code, so it always runs.
+
+# HUMAN APPROVAL: pause before place_order charges the card, and let the customer confirm
+# or say what to change. Other tools (get_menu, web_search, ...) aren't listed, so they run
+# without asking. No "edit": changes to an order that charges money go back through the barista.
+def describe_order(tool_call, state, runtime) -> str:
+    """What the customer sees before confirming. The price is computed in code, not by the model."""
+    args = tool_call["args"]
+    toppings = args.get("toppings") or []
+    text = f"{args['drink']} ({args['size']}, {', '.join(toppings) or 'no toppings'}) for {args['customer_name']}"
+    drink = db.find_drink(args["drink"])
+    topping_names = [db.find_topping(topping) for topping in toppings]
+    if drink and args["size"] in db.SIZES and all(topping_names):
+        price = db.item_price({"drink": drink, "size": args["size"], "toppings": topping_names})
+        text += f". Total: ${price:.2f}"
+    return text
+
+
+approval = HumanInTheLoopMiddleware(
+    interrupt_on={
+        "place_order": {"allowed_decisions": ["approve", "reject"], "description": describe_order},
+    },
+)
+
+
+# OUR OWN MIDDLEWARE: no orders when the café is closed. The agent doesn't know the opening
+# hours, so it would happily take an order at 9 pm. wrap_model_call runs around every model
+# call: when the café is closed, we take place_order away from the model and tell it why.
+# Try it: CAFE_FAKE_NOW="2026-12-20 9:00 pm" uv run python agent.py
+def cafe_is_open() -> bool:
+    now = _cafe_now()
+    if f"{now:%B} {now.day}" in db.CAFE_INFO["closed_on"]:  # for example "December 25"
+        return False
+    opens = datetime.strptime(db.CAFE_INFO["opens"], "%I:%M %p").time()  # "7:00 am"
+    closes = datetime.strptime(db.CAFE_INFO["closes"], "%I:%M %p").time()  # "7:00 pm"
+    return opens <= now.time() < closes
+
+
+def apply_opening_hours(request):
+    """When the café is closed, the model can't see place_order and knows why."""
+    if cafe_is_open():
+        return request  # open: change nothing
+    info = db.CAFE_INFO
+    closed_note = (
+        f"\nThe café is closed right now. We're open {info['opens']}–{info['closes']} {info['open_days']}, "
+        f"closed on {', '.join(info['closed_on'])}. You can't place orders now: tell the customer when we open."
+    )
+    tools = [t for t in request.tools if getattr(t, "name", None) != "place_order"]
+    return request.override(tools=tools, system_prompt=request.system_prompt + closed_note)
+
+
+class OpeningHours(AgentMiddleware):
+    # The terminal chat calls the agent normally (invoke), Studio calls it with async (ainvoke),
+    # so the middleware needs both versions. Both do the same thing: change the request, then
+    # pass it on to the model with handler(...).
+    def wrap_model_call(self, request, handler):
+        return handler(apply_opening_hours(request))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(apply_opening_hours(request))
+
+
+opening_hours = OpeningHours()
+
+# PII (personally identifiable information): the agent never needs a card number (it charges
+# the card on file), but customers type one anyway. Mask it before the model sees it, so it
+# never reaches OpenAI. "4111 1111 1111 1111" becomes "**** **** **** 1111".
+# Other strategies: "redact", "hash", "block" (stops the run with an error).
+pii_guard = PIIMiddleware("credit_card", strategy="mask")
+
+# Uncomment a line to turn that middleware on. Run the chat before and after to compare.
+# Middleware runs in list order before the model, and in reverse order after it.
+MIDDLEWARE = [
+    # approval,
+    # pii_guard,
+    # opening_hours,
+]
+
+
 # ===== THE AGENT =====
 # The checkpointer remembers each conversation, keyed by its thread_id.
 agent = create_agent(
     model,
     TOOLS + [load_skill],
     system_prompt=SYSTEM_PROMPT + SKILLS_PROMPT,
+    middleware=MIDDLEWARE,
     checkpointer=InMemorySaver(),  # remembers earlier messages per thread_id, so "Large." after "Small or large?" makes sense
     name="cozy_cocoa_agent",
 )
@@ -288,6 +374,26 @@ def print_tool_calls(messages) -> None:
             print(f"  -> {call['name']}({args})")
 
 
+def ask_for_approval(interrupt) -> dict:
+    """Show the customer the order and ask them to confirm it before the card is charged."""
+    requests = interrupt.value["action_requests"]  # one per paused tool call
+    for request in requests:
+        print(f"\n[PLEASE CONFIRM] {request['description']}")
+    answer = input("Charge your card on file? (y/n): ").strip().lower()
+    if answer in ("y", "yes"):
+        decision = {"type": "approve"}
+    else:
+        change = input("What would you like to change? ").strip()
+        # The agent reads this message, so say clearly what happened and what to do next.
+        decision = {
+            "type": "reject",
+            "message": f"Order NOT placed: the customer asked for a change before paying: \"{change}\". "
+            "Update the order with this change and call place_order again.",
+        }
+    # One decision for each paused tool call, in the same order.
+    return {"decisions": [decision for _ in requests]}
+
+
 if __name__ == "__main__":
     thread_id = uuid.uuid4().hex[:8]
     seen = 0  # how many messages of this conversation we've already shown
@@ -309,11 +415,19 @@ if __name__ == "__main__":
             continue
 
         config = {"configurable": {"thread_id": thread_id}}
-        result = agent.invoke({"messages": [{"role": "user", "content": text}]}, config)
-        new_messages = result["messages"][seen:]
-        seen = len(result["messages"])
+        # version="v2" returns the state in result.value and any pauses in result.interrupts.
+        result = agent.invoke({"messages": [{"role": "user", "content": text}]}, config, version="v2")
+        # The agent pauses (an interrupt) when a tool needs approval. Answer, then resume
+        # the same conversation (same thread_id) with Command(resume=...).
+        while result.interrupts:
+            print_tool_calls(result.value["messages"][seen:])
+            seen = len(result.value["messages"])
+            resume = ask_for_approval(result.interrupts[0])
+            result = agent.invoke(Command(resume=resume), config, version="v2")
 
-        print_tool_calls(new_messages)
-        print(f"\nBarista: {result['messages'][-1].text}\n")
+        messages = result.value["messages"]
+        print_tool_calls(messages[seen:])
+        seen = len(messages)
+        print(f"\nBarista: {messages[-1].text}\n")
 
     print("Bye! Stay cozy.")

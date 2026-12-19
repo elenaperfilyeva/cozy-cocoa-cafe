@@ -20,14 +20,16 @@ from pathlib import Path
 from langsmith import Client, evaluate
 from pydantic import BaseModel, Field
 
+from langgraph.types import Command
+
 import agent  # also loads .env, so the LangSmith and OpenAI keys are set
 
 HERE = Path(__file__).resolve().parent
 DATASET_NAME = "cozy-cocoa-cafe-lesson-3"
 
-# Pretend it's always Wednesday 10:00 at the café, so today's special is always
+# Pretend it's always Wednesday 10:00 am at the café, so today's special is always
 # The Nutcracker Sweet (hazelnut). Without this, results would change with the weekday.
-os.environ["CAFE_FAKE_NOW"] = "2026-12-09 10:00"
+os.environ["CAFE_FAKE_NOW"] = "2026-12-09 10:00 am"
 
 # Fake orders from the evaluation go to their own file, not the one your chats use.
 agent.ORDERS_LOG = HERE / "eval_orders_log.jsonl"
@@ -150,7 +152,14 @@ def run_cafe_agent(inputs: dict) -> dict:
     answers, tool_calls, transcript = [], [], []
     seen = 0
     for text in inputs["messages"]:
-        result = agent.agent.invoke({"messages": [{"role": "user", "content": text}]}, config)
+        result = agent.agent.invoke({"messages": [{"role": "user", "content": text}]}, config, version="v2")
+        # Lesson 3: with the approval middleware on, the agent pauses before place_order.
+        # This evaluation checks behaviour, not approval, so we always approve.
+        # (eval_middleware.py checks the guardrails themselves.)
+        while result.interrupts:
+            decisions = [{"type": "approve"} for _ in result.interrupts[0].value["action_requests"]]
+            result = agent.agent.invoke(Command(resume={"decisions": decisions}), config, version="v2")
+        result = result.value  # the conversation state, the same as before
         new_messages = result["messages"][seen:]
         seen = len(result["messages"])
 

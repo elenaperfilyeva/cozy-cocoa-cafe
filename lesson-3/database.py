@@ -76,8 +76,8 @@ TOPPINGS = {
 # ===== CAFÉ INFO =====
 CAFE_INFO = {
     "name": "Cozy Cocoa Café",
-    "opens": "07:00",
-    "closes": "19:00",
+    "opens": "7:00 am",
+    "closes": "7:00 pm",
     "open_days": "every day",
     "closed_on": ["December 25"],
     "time_zone": "America/Los_Angeles",  # US Pacific
