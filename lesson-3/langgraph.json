@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "cozy_cocoa_agent": "./studio.py:agent"
+  },
+  "env": "../.env"
+}
